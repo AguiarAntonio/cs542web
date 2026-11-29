@@ -6,7 +6,7 @@ import 'dotenv/config';
 const app = express();
 const { Pool } = pg
 const PORT = 5000;
-app.use(cors({ origin: 'http://localhost:5000'}))
+app.use(cors({ origin: 'http://localhost:5173'}))
 app.use(express.json());
 
 const pool = new Pool({
@@ -31,7 +31,7 @@ app.get("/api/recipe", async (req, res) => {
 
 // Get Recipes
 // ---------------------------------------------------------------------
-app.get("/api/recipeMetaByID", async (req, res) => {
+app.get("/api/recipeMetaByID/:id", async (req, res) => {
     try {
         const ids = req.query.ids.split(",");
         const result = await pool.query(
@@ -75,16 +75,41 @@ app.get("/api/recipeComponentsByID/:id", async (req, res) => {
 // ---------------------------------------------------------------------
 
 
+
+// List all Ingredients
+// ---------------------------------------------------------------------
+
+app.get("/api/RawIngredient", async (req, res) => {
+    try {
+        console.log("Start /api/RawIngredient");
+        const result = await pool.query(
+            `SELECT DISTINCT ON (ing_id) ing_id, name FROM raw_ingredients_names`
+        );
+        res.json(result.rows);
+        console.log(result.rows);
+        console.log("Start /api/RawIngredient");
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+});
+
+
+// ---------------------------------------------------------------------
+
 // Filters and Search
 // ---------------------------------------------------------------------
 //show all Tags, the app should make a drop-down of check boxes
 app.get("/api/tags", async (req, res) => {
     try {
+        console.log("Start /api/tags");
         const result = await pool.query(
             `SELECT DISTINCT tag FROM recipetags ORDER BY tag ASC`,
             [],
         );
         res.json(result.rows);
+        console.log(result.rows);
+        console.log("End /api/tags");
     } catch (error) {
         console.error(error);
         res.status(500).send("Server Error");
@@ -96,6 +121,7 @@ app.get("/api/tags", async (req, res) => {
 //show all Restrictions, the app should make a drop-down of check boxes for each kind
 app.get("/api/restrictions", async (req, res) => {
     try {
+        console.log("Start /api/restrictions");
         const result = await pool.query(
             `SELECT restriction.kind, ARRAY_AGG(restriction.name) 
                 FROM restriction 
@@ -104,6 +130,8 @@ app.get("/api/restrictions", async (req, res) => {
             [],
         );
         res.json(result.rows);
+        console.log(result.rows);
+        console.log("End /api/restrictions");
     } catch (error) {
         console.error(error);
         res.status(500).send("Server Error");
@@ -116,13 +144,17 @@ app.get("/api/restrictions", async (req, res) => {
 
 app.get("/api/recipeFilter", async (req, res) => {
     try {
+        console.log("Start /api/recipeFilter");
         const searchText = req.query.search || "";
         const tags = req.query.tag ? req.query.tag.split(",") : null;
         const restrictions = req.query.restrictions ? req.query.restrictions.split(",") : null;
-        const ingredients = req.query.ingredients ? req.query.ingredients.split(",") : null;
-        //console.log(searchText);
-        //console.log(tags);
-        //console.log(restrictions);
+        const ingredients = req.query.ingredients
+            ? req.query.ingredients.split(",").map(Number)
+            : null;
+        console.log(searchText);
+        console.log(tags);
+        console.log(restrictions);
+        console.log(ingredients);
         const result = await pool.query(
             `SELECT R.recipe_id
              FROM recipe R
@@ -142,7 +174,7 @@ app.get("/api/recipeFilter", async (req, res) => {
                  )
                 AND (
                     $4::int[] IS NULL
-                    OR NOT EXISTS (
+                    OR EXISTS (
                         SELECT 1
                         FROM components C
                         WHERE C.recipe_id = R.recipe_id AND C.ing_id = ANY($4::int[])
@@ -163,6 +195,7 @@ app.get("/api/recipeFilter", async (req, res) => {
             [tags,"%"+searchText+"%",restrictions,ingredients],
         );
         res.json(result.rows);
+        console.log("End /api/recipeFilter");
     } catch (error) {
         console.error(error);
         res.status(500).send("Server Error");
