@@ -1,0 +1,28 @@
+.search-bar {
+    display: flex;
+    align-items: flex-end;
+    gap: 16px;
+
+    width: 100%;
+    padding: 16px;
+
+    box-sizing: border-box;
+
+    border: 1px solid #ddd;
+    border-radius: 8px;
+
+    background: white;
+}
+
+.search-text {
+    width: 300px;
+}
+
+/*
+ * IngredientAutocomplete currently has its own
+ * width, so it will sit beside the TextField.
+ */
+
+.search-bar .ingredient-autocomplete {
+    width: 300px;
+}
