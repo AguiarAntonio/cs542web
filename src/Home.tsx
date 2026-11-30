@@ -1,16 +1,102 @@
 import './Home.css'
-import { type ChangeEvent, useEffect, useState } from 'react'
+import {useCallback, useEffect, useRef, useState } from 'react'
+import {useLocation, useNavigate} from 'react-router-dom'
 import SearchBar from './SearchBar/SearchBar'
+import {getRecipeSteps} from './utils/recipeSteps'
+
 
 type Recipe = {
-    recipe_id: number
     name: string
+    recipe_id: number
+    steps: string | string[] | null
+    cover_image: string | null
+    [field: string]: unknown
+}
+
+type RecipeComponent = {
+    name: string
+    unitname: string | null
+    qnt: number | string | null
 }
 
 type Ingredient = {
     ing_id: number
     name: string
 }
+
+const formatQuantity = (quantity: number | string) => {
+    const text = String(quantity).trim();
+    if (!text.includes('.')) {
+        return text;
+    }
+
+    return text.replace(/0+$/, '').replace(/\.$/, '');
+}
+
+const formatRecipeValue = (value: unknown): string => {
+    if (value == null || value === '') {
+        return 'Not provided';
+    }
+
+    if (Array.isArray(value)) {
+        return value.map(formatRecipeValue).join(', ');
+    }
+
+    if (typeof value === 'object') {
+        return JSON.stringify(value) ?? String(value);
+    }
+
+    return String(value);
+}
+
+const formatRecipeLabel = (field: string) => {
+    if (field.toLowerCase().replace(/[^a-z0-9]/g, '') === 'yieldtext') {
+        return 'Yield';
+    }
+
+    return field
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+};
+
+const normalizeRecipeField = (field: string) => field.toLowerCase().replace(/[^a-z0-9]/g, '');
+const hasIdentifierToken = (field: string) => field
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .split(/[^a-zA-Z0-9]+/)
+    .some((part) => part.toLowerCase() === 'id');
+
+const getRecipeInformation = (recipe: Recipe) => {
+    const hasYieldText = Object.entries(recipe).some(([field, value]) =>
+        normalizeRecipeField(field) === 'yieldtext' && value != null && value !== ''
+    );
+
+    return Object.entries(recipe).filter(([field, value]) => {
+        const normalizedField = normalizeRecipeField(field);
+        return !hasIdentifierToken(field)
+            && !['originalurl', 'name', 'steps', 'coverimage', 'description'].includes(normalizedField)
+            && !(normalizedField === 'servings' && hasYieldText)
+            && value != null
+            && value !== '';
+    });
+};
+
+const fetchRecipeById = async (recipeId: number, signal: AbortSignal): Promise<Recipe> => {
+    const response = await fetch(`http://localhost:5000/api/recipeByID/${recipeId}`, {signal});
+    if (!response.ok) {
+        throw new Error('Unable to find the selected recipe.');
+    }
+
+    const recipes = await response.json() as Recipe[];
+    const fullRecipe = recipes.find((item) => Number(item.recipe_id) === recipeId);
+    if (!fullRecipe) {
+        throw new Error('Unable to find the selected recipe.');
+    }
+
+    return fullRecipe;
+};
 
 type Tag = {
     name: string
@@ -22,117 +108,80 @@ type Restriction = {
 }
 
 function Home() {
-    // -------------------------
-    // Recipe state
-    // -------------------------
+    const location = useLocation()
+    const navigate = useNavigate()
+    const navigationRecipe = location.state as { recipeId?: unknown } | null
+    const navigationRecipeId = Number(navigationRecipe?.recipeId)
+    const requestedRecipeId = Number.isSafeInteger(navigationRecipeId) && navigationRecipeId > 0
+        ? navigationRecipeId
+        : null
 
-    const [id, setId] = useState(0)
-    const [recipe, setRecipe] = useState<Recipe[]>([])
-    const [loading, setLoading] = useState(true)
-
-
-
-    // -------------------------
-    // Search text
-    // -------------------------
+    const [recipes, setRecipes] = useState<Recipe[]>([])
+    const [loadingRecipes, setLoadingRecipes] = useState(true)
+    const [recipeSearchError, setRecipeSearchError] = useState('')
     const [searchText, setSearchText] = useState('')
-
-
-    // -------------------------
-    // Ingredient state
-    // -------------------------
-
     const [ingredients, setIngredients] = useState<Ingredient[]>([])
-    const [selectedIngredients, setSelectedIngredients] =
-        useState<number[]>([])
-
-
-    // -------------------------
-    // Tag state
-    // -------------------------
-
+    const [selectedIngredients, setSelectedIngredients] = useState<number[]>([])
     const [tags, setTags] = useState<Tag[]>([])
-    const [selectedTags, setSelectedTags] =
-        useState<string[]>([])
-
-    // -------------------------
-    // Restrictions
-    // -------------------------
+    const [selectedTags, setSelectedTags] = useState<string[]>([])
     const [restrictions, setRestrictions] = useState<Restriction[]>([])
-    const [selectedRestrictions, setSelectedRestrictions] =
-        useState<Record<string, string[]>>({});
+    const [selectedRestrictions, setSelectedRestrictions] = useState<Record<string, string[]>>({})
+    const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null)
+    const [recipeComponents, setRecipeComponents] = useState<RecipeComponent[]>([])
+    const [loadingDetails, setLoadingDetails] = useState(false)
+    const [detailsError, setDetailsError] = useState('')
+    const [imageFailed, setImageFailed] = useState(false)
+    const detailRequest = useRef<AbortController | null>(null)
 
-
-    // -------------------------
-    // Get recipes by filter
-    // -------------------------
     useEffect(() => {
-        const params = new URLSearchParams()
+        const controller = new AbortController()
+        const timeoutId = window.setTimeout(async () => {
+            const params = new URLSearchParams()
+            const trimmedSearch = searchText.trim()
+            const selectedRestrictionNames = Object.values(selectedRestrictions).flat()
 
-        if (searchText.trim() !== '') {
-            params.set('search', searchText)
-        }
+            if (trimmedSearch) {
+                params.set('search', trimmedSearch)
+            }
+            if (selectedTags.length > 0) {
+                params.set('tag', selectedTags.join(','))
+            }
+            if (selectedRestrictionNames.length > 0) {
+                params.set('restrictions', selectedRestrictionNames.join(','))
+            }
+            if (selectedIngredients.length > 0) {
+                params.set('ingredients', selectedIngredients.join(','))
+            }
 
-        if (selectedTags.length > 0) {
-            params.set('tag', selectedTags.join(','))
-        }
+            setLoadingRecipes(true)
+            setRecipeSearchError('')
 
-        console.log("filter Restrictions",selectedRestrictions)
-
-        const restrictionsQuery = Object.values(selectedRestrictions)
-            .map(values => values.join(','))
-            .join(',');
-
-
-
-
-        console.log(restrictionsQuery)
-
-
-        if (restrictionsQuery.length > 0) {
-            params.set(
-                'restrictions',
-                restrictionsQuery
-            );
-        }
-
-
-        if (selectedIngredients.length > 0) {
-            params.set(
-                'ingredients',
-                selectedIngredients.join(',')
-            )
-        }
-        console.log(
-            'Recipe filter query:',
-            params.toString()
-        )
-
-        console.log(
-            'Full URL:',
-            `http://localhost:5000/api/recipeFilter?${params.toString()}`
-        )
-        fetch(
-            `http://localhost:5000/api/recipeFilter?${params.toString()}`
-        )
-            .then(res => {
-                if (!res.ok) {
-                    throw new Error('Failed to fetch recipes')
+            try {
+                const response = await fetch(`http://localhost:5000/api/recipeFilter?${params.toString()}`, {
+                    signal: controller.signal
+                })
+                if (!response.ok) {
+                    throw new Error('Unable to search recipes')
                 }
 
-                return res.json()
-            })
-            .then((data: Recipe[]) => {
-                setRecipe(data)
-                setLoading(false)
-            })
-            .catch(error => {
-                console.error(
-                    'Error fetching recipes:',
-                    error
-                )
-                setLoading(false)
-            })
+                const data: Recipe[] = await response.json()
+                setRecipes(data)
+            } catch (error) {
+                if (!controller.signal.aborted) {
+                    console.error('Error filtering recipes:', error)
+                    setRecipeSearchError('Could not load recipes. Please try again.')
+                }
+            } finally {
+                if (!controller.signal.aborted) {
+                    setLoadingRecipes(false)
+                }
+            }
+        }, 250)
+
+        return () => {
+            window.clearTimeout(timeoutId)
+            controller.abort()
+        }
     }, [searchText, selectedTags, selectedIngredients, selectedRestrictions])
 
     // -------------------------
@@ -193,134 +242,248 @@ function Home() {
     // Get restrictions
     // -------------------------
     useEffect(() => {
-        fetch('http://localhost:5000/api/restrictions')
+        const controller = new AbortController()
+        fetch('http://localhost:5000/api/restrictions', {signal: controller.signal})
             .then(res => {
                 if (!res.ok) {
-                    throw new Error(
-                        'Failed to fetch restrictions'
-                    )
+                    throw new Error('Failed to fetch restrictions')
                 }
-
                 return res.json()
             })
             .then((data: { kind: string; array_agg: string[] }[]) => {
-                console.log('Raw restrictions:', data)
-
-                const formattedRestrictions: Restriction[] =
-                    data.map(item => ({
-                        name: item.kind,
-                        options: item.array_agg,
-                    }))
-
-                console.log(
-                    'Formatted restrictions:',
-                    formattedRestrictions
-                )
-
-                setRestrictions(formattedRestrictions)
+                setRestrictions(data.map(item => ({name: item.kind, options: item.array_agg})))
             })
             .catch(error => {
-                console.error(
-                    'Error fetching restrictions:',
-                    error
-                )
+                if (!controller.signal.aborted) {
+                    console.error('Error fetching restrictions:', error)
+                }
             })
+        return () => controller.abort()
     }, [])
 
-
-
-    // -------------------------
-    // Recipe ID
-    // -------------------------
-
-    const changeID = (
-        e: ChangeEvent<HTMLInputElement>
-    ) => {
-        setId(Number(e.target.value))
+    const handleSearchTextChange = (value: string) => {
+        detailRequest.current?.abort();
+        detailRequest.current = null;
+        setSelectedRecipe(null);
+        setImageFailed(false);
+        setRecipeComponents([]);
+        setLoadingDetails(false);
+        setDetailsError('');
+        setSearchText(value)
     }
 
-    const handleChangeID = (
-        e: ChangeEvent<HTMLFormElement>
-    ) => {
-        e.preventDefault()
+    const showRecipeDetails = useCallback(async (selected: Recipe) => {
+        detailRequest.current?.abort();
+        const controller = new AbortController();
+        detailRequest.current = controller;
+        setSelectedRecipe(selected);
+        setImageFailed(false);
+        setRecipeComponents([]);
+        setLoadingDetails(true);
+        setDetailsError('');
 
-        console.log('Recipe ID:', id)
+        try {
+            const res = await fetch(`http://localhost:5000/api/recipeComponentsByID/${selected.recipe_id}`, {
+                signal: controller.signal
+            });
+            if (!res.ok) {
+                throw new Error('Unable to fetch recipe details');
+            }
+            const data: RecipeComponent[] = await res.json();
+            setRecipeComponents(data);
+        } catch (error) {
+            if (!controller.signal.aborted) {
+                console.error('Error fetching recipe details:', error);
+                setDetailsError('Could not load ingredients. Please try again.');
+            }
+        } finally {
+            if (!controller.signal.aborted) {
+                setLoadingDetails(false);
+            }
+        }
+    }, [])
+
+    const handleRecipeClick = (selected: Recipe) => {
+        void showRecipeDetails(selected)
     }
 
-    // -------------------------
-    // Loading
-    // -------------------------
+    useEffect(() => {
+        if (requestedRecipeId === null) {
+            return
+        }
 
-    if (loading) {
-        return <p>Loading...</p>
-    }
+        const controller = new AbortController()
+        const loadRequestedRecipe = async () => {
+            try {
+                const requestedRecipe = await fetchRecipeById(requestedRecipeId, controller.signal)
+                if (!controller.signal.aborted) {
+                    void showRecipeDetails(requestedRecipe)
+                    navigate(location.pathname, {replace: true, state: null})
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) {
+                    setRecipeSearchError(error instanceof Error ? error.message : 'Unable to open the selected recipe.')
+                    navigate(location.pathname, {replace: true, state: null})
+                }
+            }
+        }
 
+        void loadRequestedRecipe()
+        return () => controller.abort()
+    }, [location.pathname, navigate, requestedRecipeId, showRecipeDetails])
+
+    const recipeSteps = getRecipeSteps(selectedRecipe?.steps)
+    const recipeInformation = selectedRecipe ? getRecipeInformation(selectedRecipe) : [];
+    const coverImage = typeof selectedRecipe?.cover_image === 'string' ? selectedRecipe.cover_image.trim() : '';
+    const recipeDescription = typeof selectedRecipe?.description === 'string' ? selectedRecipe.description.trim() : '';
     // -------------------------
     // UI
     // -------------------------
 
     return (
+        <main className="home-page">
+            <header className="page-heading">
+                <p className="eyebrow">A LITTLE INSPIRATION FOR YOUR TABLE</p>
+                <h1>Find your next favorite.</h1>
+                <p className="page-description">Search the recipe collection and discover something delicious to make.</p>
+            </header>
 
-        <main className="home">
-            <SearchBar
-                searchText={searchText}
-                setSearchText={setSearchText}
-                ingredients={ingredients}
-                selectedIngredients={selectedIngredients}
-                setSelectedIngredients={setSelectedIngredients}
-                tags={tags}
-                selectedTags={selectedTags}
-                setSelectedTags={setSelectedTags}
-                restrictions={restrictions}
-                selectedRestrictions={selectedRestrictions}
-                setSelectedRestrictions={setSelectedRestrictions}
-            />
-
-            <section className="recipe-section">
-                <h1>Recipes</h1>
-
-                <form
-                    className="recipe-form"
-                    onSubmit={handleChangeID}
-                >
-                    <label htmlFor="recipe-id">
-                        Recipe ID
-                    </label>
-
-                    <input
-                        type="number"
-                        id="recipe-id"
-                        name="recipe-id"
-                        value={id}
-                        onChange={changeID}
-                    />
-
-                    <button type="submit">
-                        Submit
-                    </button>
-                </form>
-
-                <div className="recipe-list">
-                    <h2>Recipe list</h2>
-
-                    {recipe.map(recipe => (
-                        <div
-                            className="recipe-item"
-                            key={recipe.recipe_id}
-                        >
-                            <span>
-                                {recipe.name}
-                            </span>
-
-                            <span>
-                                #{recipe.recipe_id}
-                            </span>
-                        </div>
-                    ))}
+            <section className="home-filter-panel" aria-label="Search and filter recipes">
+                <div className="section-heading">
+                    <div>
+                        <p className="eyebrow">MAKE IT YOURS</p>
+                        <h2>Search and filter</h2>
+                    </div>
                 </div>
+                <SearchBar
+                    searchText={searchText}
+                    onSearchTextChange={handleSearchTextChange}
+                    ingredients={ingredients}
+                    selectedIngredients={selectedIngredients}
+                    setSelectedIngredients={setSelectedIngredients}
+                    tags={tags}
+                    selectedTags={selectedTags}
+                    setSelectedTags={setSelectedTags}
+                    restrictions={restrictions}
+                    selectedRestrictions={selectedRestrictions}
+                    setSelectedRestrictions={setSelectedRestrictions}
+                />
             </section>
 
+            <div className="recipe-layout">
+                <section className="recipe-results panel" aria-labelledby="recipe-list-title">
+                    <div className="section-heading">
+                        <div>
+                            <p className="eyebrow">THE COLLECTION</p>
+                            <h2 id="recipe-list-title">Recipes</h2>
+                        </div>
+                        {recipes.length > 0 && <span className="result-count">{recipes.length} found</span>}
+                    </div>
+                    {loadingRecipes ? (
+                        <p className="state-message" role="status">Looking for recipes...</p>
+                    ) : recipeSearchError ? (
+                        <p className="state-message error-message" role="alert">{recipeSearchError}</p>
+                    ) : recipes.length > 0 ? (
+                        <div className="recipe-list">
+                            {recipes.map((item) => (
+                                <button
+                                    className={`recipe-card ${selectedRecipe?.recipe_id === item.recipe_id ? 'selected' : ''}`}
+                                    key={item.recipe_id}
+                                    type="button"
+                                    onClick={() => handleRecipeClick(item)}
+                                    aria-pressed={selectedRecipe?.recipe_id === item.recipe_id}
+                                >
+                                    <span className="recipe-card-mark" aria-hidden="true">✳</span>
+                                    <span className="recipe-card-name">{item.name}</span>
+                                    <span className="recipe-card-arrow" aria-hidden="true">↗</span>
+                                </button>
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="empty-results">
+                            <span className="empty-illustration" aria-hidden="true">✿</span>
+                            <p>No recipes match the selected filters.</p>
+                        </div>
+                    )}
+                </section>
 
+                {selectedRecipe ? (
+                    <section className="recipe-details panel" aria-labelledby="selected-recipe-title">
+                        <div className="detail-title">
+                            <p className="eyebrow">LET'S MAKE THIS</p>
+                            <h2 id="selected-recipe-title">{selectedRecipe.name}</h2>
+                        </div>
+                        {recipeDescription && (
+                            <p className="recipe-description">{recipeDescription}</p>
+                        )}
+                        {coverImage && !imageFailed ? (
+                            <img
+                                className="recipe-cover"
+                                src={coverImage}
+                                alt={`${selectedRecipe.name} recipe`}
+                                onError={() => setImageFailed(true)}
+                            />
+                        ) : (
+                            <p className="recipe-cover-fallback" role="status">
+                                {imageFailed ? 'This recipe image could not be loaded.' : 'No recipe image available.'}
+                            </p>
+                        )}
+                        <div className="detail-section">
+                            <h3><span aria-hidden="true">✳</span> Ingredients</h3>
+                            {loadingDetails ? (
+                                <p className="state-message" role="status">Gathering ingredients...</p>
+                            ) : detailsError ? (
+                                <p className="state-message error-message" role="alert">{detailsError}</p>
+                            ) : recipeComponents.length > 0 ? (
+                                <ul className="ingredient-list">
+                                    {recipeComponents.map((component, index) => (
+                                        <li key={`${component.name}-${index}`}>
+                                            <span>{component.name}</span>
+                                            <span className="ingredient-quantity">
+                                                {component.qnt != null && `${formatQuantity(component.qnt)} `}
+                                                {component.unitname ?? ''}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : (
+                                <p className="state-message">No ingredients found.</p>
+                            )}
+                        </div>
+                        <div className="detail-section steps-section">
+                            <h3><span aria-hidden="true">↗</span> Preparation</h3>
+                            {recipeSteps.length > 0 ? (
+                                <ol className="steps-list">
+                                    {recipeSteps.map((step, index) => (
+                                        <li key={index}><span>{step}</span></li>
+                                    ))}
+                                </ol>
+                            ) : (
+                                <p className="state-message">No preparation steps found.</p>
+                            )}
+                        </div>
+                        {recipeInformation.length > 0 && (
+                            <div className="detail-section recipe-information-section">
+                                <h3><span aria-hidden="true">✦</span> Recipe at a glance</h3>
+                                <dl className="recipe-information-list">
+                                    {recipeInformation.map(([field, value]) => (
+                                        <div key={field}>
+                                            <dt>{formatRecipeLabel(field)}</dt>
+                                            <dd>{formatRecipeValue(value)}</dd>
+                                        </div>
+                                    ))}
+                                </dl>
+                            </div>
+                        )}
+                    </section>
+                ) : (
+                    <aside className="detail-placeholder panel">
+                        <span className="placeholder-icon" aria-hidden="true">♡</span>
+                        <h2>A recipe worth making</h2>
+                        <p>Choose a recipe from the collection to see its ingredients and instructions.</p>
+                    </aside>
+                )}
+            </div>
         </main>
     )
 }

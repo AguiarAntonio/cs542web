@@ -18,6 +18,38 @@
     width: 300px;
 }
 
+.search-text-label {
+    display: block;
+    margin-bottom: 6px;
+    color: #344041;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.search-text .MuiOutlinedInput-root {
+    min-height: 40px;
+    border-radius: 6px;
+    background: white;
+    font-size: 14px;
+}
+
+.search-text .MuiOutlinedInput-notchedOutline {
+    border-color: #ccc;
+}
+
+.search-text .MuiOutlinedInput-root:hover .MuiOutlinedInput-notchedOutline {
+    border-color: #aab3a4;
+}
+
+.search-text .MuiOutlinedInput-root.Mui-focused .MuiOutlinedInput-notchedOutline {
+    border-color: #496f47;
+    border-width: 1px;
+}
+
+.search-text .MuiOutlinedInput-root.Mui-focused {
+    box-shadow: 0 0 0 2px rgb(73 111 71 / 15%);
+}
+
 /*
  * IngredientAutocomplete currently has its own
  * width, so it will sit beside the TextField.

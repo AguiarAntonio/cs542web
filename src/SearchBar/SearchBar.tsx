@@ -36,7 +36,7 @@ type SearchBarProps = {
     >;
 
     searchText: string;
-    setSearchText: Dispatch<SetStateAction<string>>;
+    onSearchTextChange: (value: string) => void;
 };
 
 // Ingredient functions
@@ -60,9 +60,12 @@ const getStringId = (option: string): string =>
 const getStringName = (option: string): string =>
     option;
 
+const capitalizeFirstLetter = (value: string): string =>
+    value.charAt(0).toUpperCase() + value.slice(1);
+
 function SearchBar({
                        searchText,
-                       setSearchText,
+                       onSearchTextChange,
 
                        ingredients,
                        selectedIngredients,
@@ -77,22 +80,25 @@ function SearchBar({
                        setSelectedRestrictions,
                    }: SearchBarProps) {
 
-    // @ts-ignore
-    // @ts-ignore
     return (
         <div className="search-bar">
 
             {/* Search text */}
-            <TextField
-                className="search-text"
-                id="recipe-search"
-                label="Search recipes"
-                variant="filled"
-                value={searchText}
-                onChange={(event) => {
-                    setSearchText(event.target.value);
-                }}
-            />
+            <div className="search-text">
+                <label className="search-text-label" htmlFor="recipe-search">Search recipes</label>
+                <TextField
+                    id="recipe-search"
+                    aria-label="Search recipes"
+                    placeholder="Search recipes..."
+                    variant="outlined"
+                    size="small"
+                    fullWidth
+                    value={searchText}
+                    onChange={(event) => {
+                        onSearchTextChange(event.target.value);
+                    }}
+                />
+            </div>
 
             {/* Ingredients */}
             <GenericAutocomplete
@@ -151,8 +157,8 @@ function SearchBar({
                     }}
                     getId={getStringId}
                     getName={getStringName}
-                    title={restriction.name}
-                    placeholder={`Search ${restriction.name}...`}
+                    title={capitalizeFirstLetter(restriction.name)}
+                    placeholder={`Search ${capitalizeFirstLetter(restriction.name)}...`}
                 />
             ))}
 

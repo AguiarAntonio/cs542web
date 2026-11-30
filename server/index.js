@@ -1,34 +1,101 @@
 import express from 'express';
 import pg from 'pg';
 import cors from 'cors';
-import 'dotenv/config';
+import dotenv from 'dotenv';
+import process from 'node:process';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cleanRecipeSteps } from './recipeSteps.js';
+import { parseNewRecipeInput } from './recipeInput.js';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+dotenv.config({ path: resolve(projectRoot, '.env') });
 
 const app = express();
 const { Pool } = pg
-const PORT = 5000;
+
 app.use(cors({ origin: 'http://localhost:5173'}))
 app.use(express.json());
 
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+    throw new Error('DATABASE_URL is required. Copy .env.example to .env and configure it.');
+}
+
+const ssl = {
+    rejectUnauthorized: true,
+    ...(process.env.DATABASE_SSL_CA && {
+        ca: readFileSync(resolve(projectRoot, process.env.DATABASE_SSL_CA), 'utf8')
+    })
+};
+
 const pool = new Pool({
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    host: process.env.DB_HOST,
-    port: process.env.DB_PORT,
-    database: process.env.DB_DATABASE,
+    connectionString: databaseUrl,
+    ssl,
+    connectionTimeoutMillis: 10000,
 });
+
+const PORT = Number(process.env.PORT ?? 5000);
 
 app.get("/api/recipe", async (req, res) => {
     try {
         const result = await pool.query("SELECT * FROM recipe");
-        res.json(result.rows);
+        res.json(cleanRecipeSteps(result.rows));
     } catch (error) {
         console.error(error);
         res.status(500).send("Server Error");
     }
 });
 
+app.get("/api/recipeByID/:id", async (req, res) => {
 
 
+    try {
+        const {id} = req.params;
+        console.log(id);
+
+        const sql = `SELECT *
+                     FROM recipe
+                     WHERE Recipe_ID = $1`;
+
+        const result = await pool.query(sql, [id]);
+
+
+        res.json(cleanRecipeSteps(result.rows));
+        console.log(result.rows);
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+
+})
+
+app.get("/api/recipeByName/:name", async (req, res) => {
+
+
+    try {
+        const {name} = req.params;
+        const searchName = name.trim();
+        if (!searchName) {
+            return res.json([]);
+        }
+
+        const sql = `SELECT *
+                     FROM recipe
+                     WHERE STRPOS(LOWER(name), LOWER($1)) > 0
+                     ORDER BY name ASC`;
+
+        const result = await pool.query(sql, [searchName]);
+
+        //console.log(result.rows);
+        res.json(cleanRecipeSteps(result.rows));
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+
+})
 // Get Recipes
 // ---------------------------------------------------------------------
 app.get("/api/recipeMetaByID/:id", async (req, res) => {
@@ -38,7 +105,7 @@ app.get("/api/recipeMetaByID/:id", async (req, res) => {
             `SELECT * FROM recipe WHERE Recipe_ID = ANY($1)`,
             [ids]
         );
-        res.json(result.rows);
+        res.json(cleanRecipeSteps(result.rows));
     } catch (error) {
         console.error(error);
         res.status(500).send("Server Error");
@@ -156,7 +223,7 @@ app.get("/api/recipeFilter", async (req, res) => {
         console.log(restrictions);
         console.log(ingredients);
         const result = await pool.query(
-            `SELECT R.recipe_id
+            `SELECT R.*
              FROM recipe R
              WHERE
                  (
@@ -194,7 +261,7 @@ app.get("/api/recipeFilter", async (req, res) => {
              ORDER BY R.name ASC`,
             [tags,"%"+searchText+"%",restrictions,ingredients],
         );
-        res.json(result.rows);
+        res.json(cleanRecipeSteps(result.rows));
         console.log("End /api/recipeFilter");
     } catch (error) {
         console.error(error);
@@ -207,14 +274,264 @@ app.get("/api/recipeFilter", async (req, res) => {
 
 // pantry stuff
 // ---------------------------------------------------------------------
-app.get("/api/inPantry", async (req, res) => {
+app.get("/api/pantryNames", async (_req, res) => {
     try {
         const result = await pool.query(
-            `SELECT pantry_name AS \"Pantry Name\", name as \"Item\" 
-                From raw_ingredients_names
-                join pantry_has on raw_ingredients_names.ing_id=pantry_has.ing_id`
+            `SELECT DISTINCT pantry_name
+             FROM pantry_has
+             ORDER BY pantry_name ASC`
+        );
+        res.json(result.rows.map((row) => row.pantry_name));
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+});
+
+app.get("/api/ingredients", async (req, res) => {
+    try {
+        const searchText = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+        const result = await pool.query(
+            `SELECT ing_id, MIN(name) AS name
+             FROM raw_ingredients_names
+             WHERE $1::text IS NULL OR STRPOS(LOWER(name), LOWER($1)) > 0
+             GROUP BY ing_id
+             ORDER BY name ASC`,
+            [searchText || null]
         );
         res.json(result.rows);
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+});
+
+app.get("/api/recipeUnits", async (_req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT unit_name
+             FROM units
+             ORDER BY unit_name ASC`
+        );
+        res.json(result.rows.map((row) => row.unit_name));
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: "Unable to load measurement units." });
+    }
+});
+
+app.post("/api/recipes", async (req, res) => {
+    let recipeInput;
+    try {
+        recipeInput = parseNewRecipeInput(req.body);
+    } catch (error) {
+        return res.status(400).json({ error: error.message });
+    }
+
+    const client = await pool.connect();
+    let transactionStarted = false;
+
+    try {
+        await client.query("BEGIN");
+        transactionStarted = true;
+
+        const requestedUnits = [...new Set(recipeInput.ingredients
+            .map((ingredient) => ingredient.unitName)
+            .filter(Boolean))];
+        if (requestedUnits.length > 0) {
+            const units = await client.query(
+                `SELECT unit_name
+                 FROM units
+                 WHERE unit_name = ANY($1::text[])`,
+                [requestedUnits]
+            );
+            const validUnits = new Set(units.rows.map((row) => row.unit_name));
+            const invalidUnit = requestedUnits.find((unit) => !validUnits.has(unit));
+            if (invalidUnit) {
+                const error = new Error(`Unknown measurement unit: ${invalidUnit}.`);
+                error.statusCode = 400;
+                throw error;
+            }
+        }
+
+        await client.query("LOCK TABLE raw_ingredients_names IN SHARE ROW EXCLUSIVE MODE");
+
+        const ingredientNames = [...new Map(recipeInput.ingredients.map((ingredient) => [
+            ingredient.name.toLowerCase(), ingredient.name
+        ])).entries()];
+        const existingIngredients = await client.query(
+            `SELECT DISTINCT ON (LOWER(name)) LOWER(name) AS normalized_name, ing_id
+             FROM raw_ingredients_names
+             WHERE LOWER(name) = ANY($1::text[])
+             ORDER BY LOWER(name), ing_id ASC`,
+            [ingredientNames.map(([normalizedName]) => normalizedName)]
+        );
+        const ingredientIdsByName = new Map(
+            existingIngredients.rows.map((row) => [row.normalized_name, row.ing_id])
+        );
+        const newIngredients = ingredientNames.filter(([normalizedName]) => !ingredientIdsByName.has(normalizedName));
+
+        const allocatedIngredients = await client.query(
+            `SELECT nextval(pg_get_serial_sequence('public.ingredients', 'ing_id'))::integer AS ing_id
+             FROM generate_series(1, $1::integer) AS generated(position)
+             ORDER BY generated.position`,
+            [newIngredients.length + 1]
+        );
+        const allocatedIngredientIds = allocatedIngredients.rows.map((row) => row.ing_id);
+        const recipeIngredientId = allocatedIngredientIds.pop();
+        const newIngredientIds = allocatedIngredientIds;
+        const recipeIdResult = await client.query(
+            `SELECT nextval(pg_get_serial_sequence('public.recipe', 'recipe_id'))::integer AS recipe_id`
+        );
+        const recipeId = recipeIdResult.rows[0].recipe_id;
+
+        await client.query(
+            `INSERT INTO ingredients (ing_id)
+             SELECT UNNEST($1::integer[])`,
+            [[...newIngredientIds, recipeIngredientId]]
+        );
+
+        if (newIngredients.length > 0) {
+            const newIngredientNames = newIngredients.map(([, name]) => name);
+            await client.query(
+                `INSERT INTO raw_ingredients (ing_id)
+                 SELECT UNNEST($1::integer[])`,
+                [newIngredientIds]
+            );
+            await client.query(
+                `INSERT INTO raw_ingredients_names (ing_id, name)
+                 SELECT ingredient_id, ingredient_name
+                 FROM UNNEST($1::integer[], $2::text[]) AS new_ingredient(ingredient_id, ingredient_name)`,
+                [newIngredientIds, newIngredientNames]
+            );
+            newIngredients.forEach(([normalizedName], index) => {
+                ingredientIdsByName.set(normalizedName, newIngredientIds[index]);
+            });
+        }
+
+        await client.query(
+            `INSERT INTO recipe (
+                 recipe_id, name, description, cook_time_min, prep_time_min, servings,
+                 "yield", yield_text, cover_image, steps, ingredient_id
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+            [
+                recipeId,
+                recipeInput.name,
+                recipeInput.description,
+                recipeInput.cookTimeMin,
+                recipeInput.prepTimeMin,
+                recipeInput.servings,
+                recipeInput.yieldAmount,
+                recipeInput.yieldText,
+                recipeInput.coverImage,
+                recipeInput.steps,
+                recipeIngredientId
+            ]
+        );
+
+        const componentIngredients = recipeInput.ingredients.map((ingredient, index) => ({
+            displayOrder: index + 1,
+            ingredientId: ingredientIdsByName.get(ingredient.name.toLowerCase()),
+            unitName: ingredient.unitName,
+            quantity: ingredient.quantity
+        }));
+        await client.query(
+            `INSERT INTO components (recipe_id, display_order, ing_id, unitname, qnt)
+             SELECT $1, component.display_order, component.ing_id, component.unitname, component.quantity
+             FROM UNNEST($2::integer[], $3::integer[], $4::text[], $5::numeric[])
+                 AS component(display_order, ing_id, unitname, quantity)`,
+            [
+                recipeId,
+                componentIngredients.map((ingredient) => ingredient.displayOrder),
+                componentIngredients.map((ingredient) => ingredient.ingredientId),
+                componentIngredients.map((ingredient) => ingredient.unitName),
+                componentIngredients.map((ingredient) => ingredient.quantity)
+            ]
+        );
+
+        await client.query("COMMIT");
+        transactionStarted = false;
+        res.status(201).json({
+            recipe_id: recipeId,
+            name: recipeInput.name,
+            new_ingredients_added: newIngredients.length
+        });
+    } catch (error) {
+        if (transactionStarted) {
+            await client.query("ROLLBACK").catch(() => {});
+        }
+        if (error.statusCode === 400) {
+            return res.status(400).json({ error: error.message });
+        }
+        console.error(error);
+        res.status(500).json({ error: "Unable to save the recipe." });
+    } finally {
+        client.release();
+    }
+});
+
+app.get("/api/inPantry", async (req, res) => {
+    try {
+        const pantryName = typeof req.query.pantryName === 'string' ? req.query.pantryName.trim() || null : null;
+        const result = await pool.query(
+            `SELECT pantry_has.pantry_name, pantry_has.ing_id, MIN(raw_ingredients_names.name) AS name
+             FROM raw_ingredients_names
+             JOIN pantry_has ON raw_ingredients_names.ing_id = pantry_has.ing_id
+             WHERE $1::text IS NULL OR pantry_has.pantry_name = $1
+             GROUP BY pantry_has.pantry_name, pantry_has.ing_id
+             ORDER BY name ASC`,
+            [pantryName]
+        );
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+});
+
+app.post("/api/inPantry", async (req, res) => {
+    try {
+        const pantryName = typeof req.body.pantry_name === 'string' ? req.body.pantry_name.trim() : '';
+        const ingredientId = req.body.ing_id;
+        if (!pantryName || pantryName.length > 100 || !Number.isSafeInteger(ingredientId) || ingredientId <= 0) {
+            return res.status(400).json({ error: "A pantry name and one valid ingredient ID are required." });
+        }
+
+        const result = await pool.query(
+            `WITH ingredient AS (
+                 SELECT ing_id, MIN(name) AS name
+                 FROM raw_ingredients_names
+                 WHERE ing_id = $2
+                 GROUP BY ing_id
+             ), inserted AS (
+                 INSERT INTO pantry_has (pantry_name, ing_id)
+                 SELECT $1, ingredient.ing_id
+                 FROM ingredient
+                 WHERE NOT EXISTS (
+                     SELECT 1
+                     FROM pantry_has
+                     WHERE pantry_name = $1 AND ing_id = ingredient.ing_id
+                 )
+                 ON CONFLICT DO NOTHING
+                 RETURNING pantry_name, ing_id
+             )
+             SELECT ingredient.ing_id, ingredient.name,
+                    inserted.ing_id IS NOT NULL AS added
+             FROM ingredient
+             LEFT JOIN inserted ON inserted.ing_id = ingredient.ing_id`,
+            [pantryName, ingredientId]
+        );
+
+        if (result.rowCount === 0) {
+            return res.status(404).json({ error: "Ingredient not found." });
+        }
+
+        res.status(200).json({
+            ...result.rows[0],
+            pantry_name: pantryName,
+            already_exists: !result.rows[0].added
+        });
     } catch (error) {
         console.error(error);
         res.status(500).send("Server Error");
@@ -231,6 +548,42 @@ app.get("/api/recipeInPantry/:name", async (req, res) => {
                  WHERE ing_id IN (SELECT ing_id FROM pantry_has WHERE pantry_name = $1) 
                  )`,
             [req.params.name]
+        );
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+});
+
+app.get("/api/recipesFromPantry", async (req, res) => {
+    try {
+        const idsText = typeof req.query.ids === 'string' ? req.query.ids.trim() : '';
+        if (!idsText) {
+            return res.json([]);
+        }
+
+        const ingredientIds = idsText.split(',').map(Number);
+        if (ingredientIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+            return res.status(400).json({ error: "Valid ingredient IDs are required." });
+        }
+
+        const result = await pool.query(
+            `SELECT r.recipe_id, r.name
+             FROM recipe r
+             WHERE EXISTS (
+                 SELECT 1
+                 FROM components c
+                 WHERE c.recipe_id = r.recipe_id
+             )
+             AND NOT EXISTS (
+                 SELECT 1
+                 FROM components c
+                 WHERE c.recipe_id = r.recipe_id
+                   AND NOT (c.ing_id = ANY($1::int[]))
+             )
+             ORDER BY r.name ASC`,
+            [[...new Set(ingredientIds)]]
         );
         res.json(result.rows);
     } catch (error) {
@@ -328,7 +681,18 @@ app.get("/api/recursiveRecipeComponentsByID/:id", async (req, res) => {
 });
 
 
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server is running on port ${PORT}`);
-})
+const startServer = async () => {
+    try {
+        await pool.query('SELECT 1');
+        app.listen(PORT, '0.0.0.0', () => {
+            console.log(`Server is running on port ${PORT}`);
+        });
+    } catch (error) {
+        console.error('Failed to connect to Supabase Postgres:', error.message);
+        await pool.end();
+        process.exitCode = 1;
+    }
+};
+
+startServer();
 
