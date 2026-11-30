@@ -405,6 +405,16 @@
     border-top: 1px solid var(--color-border);
 }
 
+.nutrition-record + .nutrition-record {
+    margin-top: 14px;
+}
+
+.nutrition-estimate-note {
+    margin: 8px 0 0;
+    color: var(--color-muted);
+    font-size: 0.8rem;
+}
+
 .recipe-information-list {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));

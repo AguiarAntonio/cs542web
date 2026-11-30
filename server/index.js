@@ -71,6 +71,34 @@ app.get("/api/recipeByID/:id", async (req, res) => {
 
 })
 
+app.get("/api/recipeNutritionByID/:id", async (req, res) => {
+    try {
+        const {id} = req.params;
+        const result = await pool.query(
+            `SELECT n.calories,
+                    n.sugar,
+                    n.carbs,
+                    n.cholesterol,
+                    n.fiber,
+                    n.fats,
+                    n.protein,
+                    n.vitamins,
+                    rn.estimated
+             FROM recipe r
+             JOIN recipenutrition rn ON rn.recipe_id = r.recipe_id
+             JOIN nutrition n ON n.nutrition_id = rn.nutrition_id
+             WHERE r.recipe_id = $1
+             ORDER BY n.nutrition_id`,
+            [id]
+        );
+        console.log(result.rows);
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error);
+        res.status(500).send("Server Error");
+    }
+});
+
 app.get("/api/recipeByName/:name", async (req, res) => {
 
 

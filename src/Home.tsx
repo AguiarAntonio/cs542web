@@ -2,7 +2,9 @@ import './Home.css'
 import {useCallback, useEffect, useRef, useState } from 'react'
 import {useLocation, useNavigate} from 'react-router-dom'
 import SearchBar from './SearchBar/SearchBar'
+import RecipeNutritionSection from './components/RecipeNutritionSection'
 import {getRecipeSteps} from './utils/recipeSteps'
+import {fetchRecipeNutrition, type RecipeNutrition} from './utils/recipeNutrition'
 
 
 type Recipe = {
@@ -128,8 +130,11 @@ function Home() {
     const [selectedRestrictions, setSelectedRestrictions] = useState<Record<string, string[]>>({})
     const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null)
     const [recipeComponents, setRecipeComponents] = useState<RecipeComponent[]>([])
+    const [recipeNutrition, setRecipeNutrition] = useState<RecipeNutrition[]>([])
     const [loadingDetails, setLoadingDetails] = useState(false)
+    const [loadingNutrition, setLoadingNutrition] = useState(false)
     const [detailsError, setDetailsError] = useState('')
+    const [nutritionError, setNutritionError] = useState('')
     const [imageFailed, setImageFailed] = useState(false)
     const detailRequest = useRef<AbortController | null>(null)
 
@@ -267,8 +272,11 @@ function Home() {
         setSelectedRecipe(null);
         setImageFailed(false);
         setRecipeComponents([]);
+        setRecipeNutrition([]);
         setLoadingDetails(false);
+        setLoadingNutrition(false);
         setDetailsError('');
+        setNutritionError('');
         setSearchText(value)
     }
 
@@ -279,27 +287,42 @@ function Home() {
         setSelectedRecipe(selected);
         setImageFailed(false);
         setRecipeComponents([]);
+        setRecipeNutrition([]);
         setLoadingDetails(true);
+        setLoadingNutrition(true);
         setDetailsError('');
+        setNutritionError('');
 
-        try {
-            const res = await fetch(`http://localhost:5000/api/recipeComponentsByID/${selected.recipe_id}`, {
-                signal: controller.signal
-            });
-            if (!res.ok) {
-                throw new Error('Unable to fetch recipe details');
-            }
-            const data: RecipeComponent[] = await res.json();
-            setRecipeComponents(data);
-        } catch (error) {
-            if (!controller.signal.aborted) {
-                console.error('Error fetching recipe details:', error);
+        const [componentsResult, nutritionResult] = await Promise.allSettled([
+            (async () => {
+                const response = await fetch(`http://localhost:5000/api/recipeComponentsByID/${selected.recipe_id}`, {
+                    signal: controller.signal
+                });
+                if (!response.ok) {
+                    throw new Error('Could not load ingredients. Please try again.');
+                }
+                return await response.json() as RecipeComponent[];
+            })(),
+            fetchRecipeNutrition(selected.recipe_id, controller.signal)
+        ]);
+
+        if (!controller.signal.aborted) {
+            if (componentsResult.status === 'fulfilled') {
+                setRecipeComponents(componentsResult.value);
+            } else {
+                console.error('Error fetching recipe details:', componentsResult.reason);
                 setDetailsError('Could not load ingredients. Please try again.');
             }
-        } finally {
-            if (!controller.signal.aborted) {
-                setLoadingDetails(false);
+
+            if (nutritionResult.status === 'fulfilled') {
+                setRecipeNutrition(nutritionResult.value);
+            } else {
+                console.error('Error fetching recipe nutrition:', nutritionResult.reason);
+                setNutritionError('Could not load nutrition information. Please try again.');
             }
+
+            setLoadingDetails(false);
+            setLoadingNutrition(false);
         }
     }, [])
 
@@ -475,6 +498,11 @@ function Home() {
                                 </dl>
                             </div>
                         )}
+                        <RecipeNutritionSection
+                            nutrition={recipeNutrition}
+                            loading={loadingNutrition}
+                            error={nutritionError}
+                        />
                     </section>
                 ) : (
                     <aside className="detail-placeholder panel">

@@ -1,6 +1,8 @@
 import {useEffect, useRef, useState} from 'react'
 import './Home.css'
+import RecipeNutritionSection from './components/RecipeNutritionSection'
 import {getRecipeSteps} from './utils/recipeSteps'
+import {fetchRecipeNutrition, type RecipeNutrition} from './utils/recipeNutrition'
 
 type Ingredient = {
     ing_id: number
@@ -136,10 +138,13 @@ function Pantry() {
     const [possibleRecipes, setPossibleRecipes] = useState<PossibleRecipe[]>([])
     const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null)
     const [recipeComponents, setRecipeComponents] = useState<RecipeComponent[]>([])
+    const [recipeNutrition, setRecipeNutrition] = useState<RecipeNutrition[]>([])
     const [loadingRecipe, setLoadingRecipe] = useState(false)
     const [loadingRecipeComponents, setLoadingRecipeComponents] = useState(false)
+    const [loadingRecipeNutrition, setLoadingRecipeNutrition] = useState(false)
     const [recipeError, setRecipeError] = useState('')
     const [recipeComponentsError, setRecipeComponentsError] = useState('')
+    const [recipeNutritionError, setRecipeNutritionError] = useState('')
     const [imageFailed, setImageFailed] = useState(false)
     const [loadingIngredients, setLoadingIngredients] = useState(true)
     const [loadingPossibleRecipes, setLoadingPossibleRecipes] = useState(false)
@@ -245,15 +250,19 @@ function Pantry() {
         recipeRequest.current = controller
         setSelectedRecipe(recipe)
         setRecipeComponents([])
+        setRecipeNutrition([])
         setLoadingRecipe(true)
         setLoadingRecipeComponents(true)
+        setLoadingRecipeNutrition(true)
         setRecipeError('')
         setRecipeComponentsError('')
+        setRecipeNutritionError('')
         setImageFailed(false)
 
-        const [recipeResult, componentsResult] = await Promise.allSettled([
+        const [recipeResult, componentsResult, nutritionResult] = await Promise.allSettled([
             fetchRecipeById(recipe.recipe_id, controller.signal),
-            fetchRecipeComponents(recipe.recipe_id, controller.signal)
+            fetchRecipeComponents(recipe.recipe_id, controller.signal),
+            fetchRecipeNutrition(recipe.recipe_id, controller.signal)
         ])
 
         if (!controller.signal.aborted) {
@@ -271,8 +280,17 @@ function Pantry() {
                     : 'Could not load this recipe’s ingredients.')
             }
 
+            if (nutritionResult.status === 'fulfilled') {
+                setRecipeNutrition(nutritionResult.value)
+            } else {
+                setRecipeNutritionError(nutritionResult.reason instanceof Error
+                    ? nutritionResult.reason.message
+                    : 'Could not load nutrition information.')
+            }
+
             setLoadingRecipe(false)
             setLoadingRecipeComponents(false)
+            setLoadingRecipeNutrition(false)
         }
 
         if (recipeRequest.current === controller) {
@@ -501,6 +519,11 @@ function Pantry() {
                                 </dl>
                             </div>
                         )}
+                        <RecipeNutritionSection
+                            nutrition={recipeNutrition}
+                            loading={loadingRecipeNutrition}
+                            error={recipeNutritionError}
+                        />
                     </section>
                 ) : (
                     <aside className="detail-placeholder panel">
