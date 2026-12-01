@@ -143,22 +143,59 @@ app.get("/api/recipeMetaByID/:id", async (req, res) => {
 app.get("/api/recipeComponentsByID/:id", async (req, res) => {
     try {
         const result = await pool.query(
-            `SELECT DISTINCT Name, unitname, qnt 
-                    FROM Ingredients
-                    NATURAL JOIN (SELECT Ing_ID, unitname, qnt 
-                            FROM Recipe NATURAL JOIN Components 
-                            WHERE Recipe_ID = $1 
-                            ORDER BY Display_Order ASC) as Ing 
-                        NATURAL JOIN RAW_Ingredients_names 
-            WHERE qnt IS NOT NULL 
-            UNION 
-            SELECT DISTINCT name, unitname, qnt 
-            FROM Recipe 
-            INNER JOIN (SELECT ing_id, unitname, qnt 
-                            FROM Recipe NATURAL JOIN Components 
-                            WHERE Recipe_ID = $1 
-                            ORDER BY Display_Order ASC) as Ing 
-                ON recipe.ingredient_id = Ing.ing_id`,
+            `WITH named_components AS (
+                 SELECT component.recipe_id,
+                        component.display_order,
+                        component.sub_order_num,
+                        component.unitname,
+                        COALESCE(NULLIF(unit.display_format_short, ''), component.unitname) AS display_format_short,
+                        COALESCE(NULLIF(unit.display_format_long, ''), component.unitname) AS display_format_long,
+                        component.qnt,
+                        COALESCE(subrecipe.name, ingredient_name.name) AS name,
+                        subrecipe.recipe_id AS linked_recipe_id
+                 FROM components component
+                 JOIN ingredients ingredient ON ingredient.ing_id = component.ing_id
+                 LEFT JOIN units unit ON unit.unit_name = component.unitname
+                 LEFT JOIN LATERAL (
+                     SELECT recipe.recipe_id, recipe.name
+                     FROM recipe
+                     WHERE recipe.ingredient_id = ingredient.ing_id
+                     ORDER BY recipe.recipe_id ASC
+                     LIMIT 1
+                 ) subrecipe ON TRUE
+                 LEFT JOIN LATERAL (
+                     SELECT MIN(raw_ingredients_names.name) AS name
+                     FROM raw_ingredients_names
+                     WHERE raw_ingredients_names.ing_id = ingredient.ing_id
+                 ) ingredient_name ON TRUE
+                 WHERE component.recipe_id = $1
+             )
+             SELECT main.name,
+                    main.unitname,
+                    main.display_format_short,
+                    main.display_format_long,
+                    main.qnt,
+                    main.linked_recipe_id AS recipe_id,
+                    COALESCE((
+                        SELECT JSON_AGG(
+                            JSON_BUILD_OBJECT(
+                                'name', alternative.name,
+                                'unitname', alternative.unitname,
+                                'display_format_short', alternative.display_format_short,
+                                'display_format_long', alternative.display_format_long,
+                                'qnt', alternative.qnt,
+                                'recipe_id', alternative.linked_recipe_id
+                            ) ORDER BY alternative.sub_order_num
+                        )
+                        FROM named_components alternative
+                        WHERE alternative.display_order = main.display_order
+                          AND alternative.sub_order_num > 1
+                          AND alternative.name IS NOT NULL
+                    ), '[]'::json) AS substitutions
+             FROM named_components main
+             WHERE COALESCE(main.sub_order_num, 1) = 1
+               AND main.name IS NOT NULL
+             ORDER BY main.display_order ASC`,
             [req.params.id]
         );
         res.json(result.rows);
@@ -320,11 +357,26 @@ app.get("/api/ingredients", async (req, res) => {
     try {
         const searchText = typeof req.query.search === 'string' ? req.query.search.trim() : '';
         const result = await pool.query(
-            `SELECT ing_id, MIN(name) AS name
-             FROM raw_ingredients_names
-             WHERE $1::text IS NULL OR STRPOS(LOWER(name), LOWER($1)) > 0
-             GROUP BY ing_id
-             ORDER BY name ASC`,
+            `WITH listed_ingredients AS (
+                 SELECT ing_id, MIN(name) AS name
+                 FROM raw_ingredients_names
+                 WHERE $1::text IS NULL OR STRPOS(LOWER(name), LOWER($1)) > 0
+                 GROUP BY ing_id
+             )
+             SELECT listed_ingredients.ing_id,
+                    listed_ingredients.name,
+                    recipe_match.recipe_id
+             FROM listed_ingredients
+             LEFT JOIN LATERAL (
+                 SELECT recipe.recipe_id
+                 FROM recipe
+                 WHERE recipe.ingredient_id = listed_ingredients.ing_id
+                    OR LOWER(BTRIM(recipe.name)) = LOWER(BTRIM(listed_ingredients.name))
+                 ORDER BY CASE WHEN recipe.ingredient_id = listed_ingredients.ing_id THEN 0 ELSE 1 END,
+                          recipe.recipe_id ASC
+                 LIMIT 1
+             ) recipe_match ON TRUE
+             ORDER BY listed_ingredients.name ASC`,
             [searchText || null]
         );
         res.json(result.rows);
@@ -620,25 +672,41 @@ app.get("/api/recipesFromPantry", async (req, res) => {
     }
 });
 
-app.get("/api/recipeInPantryPercentage/:name", async (req, res) => {
+app.get("/api/recipeInPantryPercentage", async (req, res) => {
     try {
+        const idsText = typeof req.query.ids === 'string' ? req.query.ids.trim() : '';
+        if (!idsText) {
+            return res.json([]);
+        }
+
+        const ingredientIds = idsText.split(',').map(Number);
+        if (ingredientIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+            return res.status(400).json({ error: "Valid ingredient IDs are required." });
+        }
+
         const result = await pool.query(
-            `SELECT 
-                 Recipe_ID, 
-                 ROUND( 
-                         COUNT(*) FILTER ( 
-                         WHERE c.ing_id IN ( 
-                             SELECT ing_id 
-                             FROM pantry_has 
-                             WHERE pantry_name = $1 
-                         ) 
-                     ) * 100.0 / COUNT(*), 
-                         2 
-                 ) AS percentage_available 
-             From components c 
-             GROUP BY c.Recipe_ID 
-             ORDER BY percentage_available DESC`,
-            [req.params.name]
+            `WITH ingredient_slots AS (
+                 SELECT component.recipe_id,
+                        component.display_order,
+                        BOOL_OR(component.ing_id = ANY($1::int[])) AS available
+                 FROM components component
+                 GROUP BY component.recipe_id, component.display_order
+             ),
+             recipe_coverage AS (
+                 SELECT recipe_id,
+                        COUNT(*) FILTER (WHERE available) AS available_count,
+                        COUNT(*) AS ingredient_count
+                 FROM ingredient_slots
+                 GROUP BY recipe_id
+             )
+             SELECT recipe.recipe_id,
+                    recipe.name,
+                    ROUND(coverage.available_count * 100.0 / coverage.ingredient_count, 2)::double precision AS percentage_available
+             FROM recipe_coverage coverage
+             JOIN recipe ON recipe.recipe_id = coverage.recipe_id
+             WHERE coverage.available_count * 100.0 / coverage.ingredient_count >= 50
+             ORDER BY percentage_available DESC, recipe.name ASC`,
+            [[...new Set(ingredientIds)]]
         );
         res.json(result.rows);
     } catch (error) {

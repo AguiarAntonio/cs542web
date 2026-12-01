@@ -7,14 +7,19 @@ import {fetchRecipeNutrition, type RecipeNutrition} from './utils/recipeNutritio
 type Ingredient = {
     ing_id: number
     name: string
+    recipe_id?: number | null
 }
 
-type PossibleRecipe = {
+type RecipeSummary = {
     recipe_id: number
     name: string
 }
 
-type Recipe = PossibleRecipe & {
+type PossibleRecipe = RecipeSummary & {
+    percentage_available: number
+}
+
+type Recipe = RecipeSummary & {
     steps?: unknown
     cover_image?: unknown
     description?: unknown
@@ -24,7 +29,20 @@ type Recipe = PossibleRecipe & {
 type RecipeComponent = {
     name: string
     unitname: string | null
+    display_format_short?: string | null
+    display_format_long?: string | null
     qnt: number | string | null
+    recipe_id?: number | null
+    substitutions?: RecipeSubstitution[]
+}
+
+type RecipeSubstitution = {
+    name: string
+    unitname: string | null
+    display_format_short?: string | null
+    display_format_long?: string | null
+    qnt: number | string | null
+    recipe_id?: number | null
 }
 
 const formatQuantity = (quantity: number | string) => {
@@ -207,7 +225,7 @@ function Pantry() {
             setPossibleRecipesError('')
             try {
                 const response = await fetch(
-                    `http://localhost:5000/api/recipesFromPantry?ids=${encodeURIComponent(ingredientIds.join(','))}`,
+                    `http://localhost:5000/api/recipeInPantryPercentage?ids=${encodeURIComponent(ingredientIds.join(','))}`,
                     {signal: controller.signal}
                 )
                 if (!response.ok) {
@@ -232,6 +250,15 @@ function Pantry() {
 
     const search = searchText.trim().toLocaleLowerCase()
     const filteredIngredients = ingredients.filter((ingredient) => ingredient.name.toLocaleLowerCase().includes(search))
+    const getMatchingRecipe = (ingredient: Ingredient): RecipeSummary | null => {
+        const catalogIngredient = ingredients.find((item) => item.ing_id === ingredient.ing_id)
+        const recipeId = catalogIngredient ? catalogIngredient.recipe_id : ingredient.recipe_id
+        if (typeof recipeId !== 'number' || !Number.isSafeInteger(recipeId) || recipeId <= 0) {
+            return null
+        }
+
+        return {recipe_id: recipeId, name: catalogIngredient?.name ?? ingredient.name}
+    }
     const addIngredient = (ingredient: Ingredient) => {
         setPantryIngredients((currentIngredients) => {
             if (currentIngredients.some((item) => item.ing_id === ingredient.ing_id)) {
@@ -244,11 +271,11 @@ function Pantry() {
     const removeIngredient = (ingredientId: number) => {
         setPantryIngredients((currentIngredients) => currentIngredients.filter((ingredient) => ingredient.ing_id !== ingredientId))
     }
-    const showRecipeDetails = async (recipe: PossibleRecipe) => {
+    const showRecipeDetails = async (recipe: RecipeSummary) => {
         recipeRequest.current?.abort()
         const controller = new AbortController()
         recipeRequest.current = controller
-        setSelectedRecipe(recipe)
+        setSelectedRecipe({...recipe})
         setRecipeComponents([])
         setRecipeNutrition([])
         setLoadingRecipe(true)
@@ -346,18 +373,32 @@ function Pantry() {
                         <ul className="pantry-items-list" aria-label="Available ingredients">
                             {filteredIngredients.map((ingredient) => {
                                 const isInPantry = pantryIngredients.some((item) => item.ing_id === ingredient.ing_id)
+                                const matchingRecipe = getMatchingRecipe(ingredient)
                                 return (
                                     <li key={ingredient.ing_id}>
+                                        <span className="pantry-item-mark" aria-hidden="true">✳</span>
+                                        {matchingRecipe ? (
+                                            <button
+                                                type="button"
+                                                className="pantry-recipe-link pantry-item-name"
+                                                onClick={() => void showRecipeDetails(matchingRecipe)}
+                                                aria-label={`View recipe for ${ingredient.name}`}
+                                                aria-pressed={selectedRecipe?.recipe_id === matchingRecipe.recipe_id}
+                                            >
+                                                <span>{ingredient.name}</span>
+                                                <span className="pantry-recipe-badge" aria-hidden="true">Recipe ↗</span>
+                                            </button>
+                                        ) : (
+                                            <span className="pantry-item-name">{ingredient.name}</span>
+                                        )}
                                         <button
                                             type="button"
-                                            className="pantry-add-option"
+                                            className="pantry-action-button"
                                             onClick={() => addIngredient(ingredient)}
                                             disabled={isInPantry}
                                             aria-label={isInPantry ? `${ingredient.name} is already in your pantry` : `Add ${ingredient.name} to your pantry`}
                                         >
-                                            <span className="pantry-item-mark" aria-hidden="true">✳</span>
-                                            <span className="pantry-item-name">{ingredient.name}</span>
-                                            <span className="pantry-action-button" aria-hidden="true">{isInPantry ? 'Added' : '＋ Add'}</span>
+                                            {isInPantry ? 'Added' : '＋ Add'}
                                         </button>
                                     </li>
                                 )
@@ -386,20 +427,36 @@ function Pantry() {
 
                     {pantryIngredients.length > 0 ? (
                         <ul className="pantry-items-list" aria-label="Ingredients in my pantry">
-                            {pantryIngredients.map((ingredient) => (
-                                <li key={ingredient.ing_id}>
-                                    <span className="pantry-item-mark" aria-hidden="true">✳</span>
-                                    <span className="pantry-item-name">{ingredient.name}</span>
-                                    <button
-                                        type="button"
-                                        className="pantry-action-button pantry-remove-button"
-                                        onClick={() => removeIngredient(ingredient.ing_id)}
-                                        aria-label={`Remove ${ingredient.name} from your pantry`}
-                                    >
-                                        Remove
-                                    </button>
-                                </li>
-                            ))}
+                            {pantryIngredients.map((ingredient) => {
+                                const matchingRecipe = getMatchingRecipe(ingredient)
+                                return (
+                                    <li key={ingredient.ing_id}>
+                                        <span className="pantry-item-mark" aria-hidden="true">✳</span>
+                                        {matchingRecipe ? (
+                                            <button
+                                                type="button"
+                                                className="pantry-recipe-link pantry-item-name"
+                                                onClick={() => void showRecipeDetails(matchingRecipe)}
+                                                aria-label={`View recipe for ${ingredient.name}`}
+                                                aria-pressed={selectedRecipe?.recipe_id === matchingRecipe.recipe_id}
+                                            >
+                                                <span>{ingredient.name}</span>
+                                                <span className="pantry-recipe-badge" aria-hidden="true">Recipe ↗</span>
+                                            </button>
+                                        ) : (
+                                            <span className="pantry-item-name">{ingredient.name}</span>
+                                        )}
+                                        <button
+                                            type="button"
+                                            className="pantry-action-button pantry-remove-button"
+                                            onClick={() => removeIngredient(ingredient.ing_id)}
+                                            aria-label={`Remove ${ingredient.name} from your pantry`}
+                                        >
+                                            Remove
+                                        </button>
+                                    </li>
+                                )
+                            })}
                         </ul>
                     ) : (
                         <div className="pantry-list-empty">
@@ -415,7 +472,7 @@ function Pantry() {
                     <div className="pantry-list-heading">
                         <div>
                             <p className="eyebrow">READY TO COOK</p>
-                            <h2 id="possible-recipes-title">Recipes you can make</h2>
+                            <h2 id="possible-recipes-title">Recipes 50%+ stocked</h2>
                         </div>
                         <span className="pantry-catalog-count" aria-live="polite">
                             {possibleRecipes.length} {possibleRecipes.length === 1 ? 'recipe' : 'recipes'}
@@ -424,9 +481,9 @@ function Pantry() {
 
                     {possibleRecipesError && <p className="state-message error-message" role="alert">{possibleRecipesError}</p>}
                     {loadingPossibleRecipes ? (
-                        <p className="state-message" role="status">Finding recipes you can make…</p>
+                        <p className="state-message" role="status">Finding recipes that match your pantry…</p>
                     ) : possibleRecipes.length > 0 ? (
-                        <ul className="possible-recipes-list" aria-label="Recipes you can make">
+                        <ul className="possible-recipes-list" aria-label="Recipes with at least 50% of ingredients available">
                             {possibleRecipes.map((recipe) => (
                                 <li key={recipe.recipe_id}>
                                     <button
@@ -437,6 +494,9 @@ function Pantry() {
                                     >
                                         <span className="recipe-card-mark" aria-hidden="true">✳</span>
                                         <span className="recipe-card-name">{recipe.name}</span>
+                                        <span className="recipe-card-percentage">
+                                            {recipe.percentage_available.toLocaleString(undefined, {maximumFractionDigits: 2})}%
+                                        </span>
                                         <span className="recipe-card-arrow" aria-hidden="true">↗</span>
                                     </button>
                                 </li>
@@ -447,7 +507,7 @@ function Pantry() {
                             <span className="pantry-illustration" aria-hidden="true">✳</span>
                             <p>{pantryIngredients.length === 0
                                 ? 'Add ingredients to your pantry to see recipes you can make.'
-                                : 'No complete recipes match your pantry yet.'}</p>
+                                : 'No recipes have at least 50% of their ingredients in your pantry yet.'}</p>
                         </div>
                     )}
                 </section>
@@ -480,15 +540,68 @@ function Pantry() {
                                 <p className="state-message error-message" role="alert">{recipeComponentsError}</p>
                             ) : recipeComponents.length > 0 ? (
                                 <ul className="ingredient-list">
-                                    {recipeComponents.map((component, index) => (
-                                        <li key={`${component.name}-${index}`}>
-                                            <span>{component.name}</span>
-                                            <span className="ingredient-quantity">
-                                                {component.qnt != null && `${formatQuantity(component.qnt)} `}
-                                                {component.unitname ?? ''}
-                                            </span>
-                                        </li>
-                                    ))}
+                                    {recipeComponents.map((component, index) => {
+                                        const recipeId = component.recipe_id
+                                        const substitutions = component.substitutions ?? []
+                                        return (
+                                            <li key={`${component.name}-${index}`}>
+                                                <div className="ingredient-main">
+                                                    {recipeId != null ? (
+                                                        <button
+                                                            type="button"
+                                                            className="ingredient-recipe-link"
+                                                            onClick={() => void showRecipeDetails({recipe_id: recipeId, name: component.name})}
+                                                            aria-label={`View recipe for ${component.name}`}
+                                                        >
+                                                            {component.name}<span aria-hidden="true"> ↗</span>
+                                                        </button>
+                                                    ) : (
+                                                        <span>{component.name}</span>
+                                                    )}
+                                                    {substitutions.length > 0 && (
+                                                        <details className="ingredient-substitutions">
+                                                            <summary>Substitutions ({substitutions.length})</summary>
+                                                            <ul className="ingredient-substitutions-list">
+                                                                {substitutions.map((substitution, substitutionIndex) => (
+                                                                    <li key={`${substitution.name}-${substitutionIndex}`}>
+                                                                        {substitution.recipe_id != null ? (
+                                                                            <button
+                                                                                type="button"
+                                                                                className="ingredient-recipe-link"
+                                                                                onClick={() => void showRecipeDetails({recipe_id: substitution.recipe_id!, name: substitution.name})}
+                                                                            >
+                                                                                {substitution.name}<span aria-hidden="true"> ↗</span>
+                                                                            </button>
+                                                                        ) : (
+                                                                            <span>{substitution.name}</span>
+                                                                        )}
+                                                                        <span className="ingredient-quantity">
+                                                                            {substitution.qnt != null && `${formatQuantity(substitution.qnt)} `}
+                                                                            {substitution.unitname && (
+                                                                                <>
+                                                                                    <span className="ingredient-unit-long">{substitution.display_format_long || substitution.unitname}</span>
+                                                                                    <span className="ingredient-unit-short">{substitution.display_format_short || substitution.unitname}</span>
+                                                                                </>
+                                                                            )}
+                                                                        </span>
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        </details>
+                                                    )}
+                                                </div>
+                                                <span className="ingredient-quantity">
+                                                    {component.qnt != null && `${formatQuantity(component.qnt)} `}
+                                                    {component.unitname && (
+                                                        <>
+                                                            <span className="ingredient-unit-long">{component.display_format_long || component.unitname}</span>
+                                                            <span className="ingredient-unit-short">{component.display_format_short || component.unitname}</span>
+                                                        </>
+                                                    )}
+                                                </span>
+                                            </li>
+                                        )
+                                    })}
                                 </ul>
                             ) : (
                                 <p className="state-message">No ingredients found.</p>

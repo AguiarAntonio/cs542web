@@ -169,6 +169,10 @@
     padding: 24px;
 }
 
+.recipe-details {
+    container: recipe-details / inline-size;
+}
+
 .section-heading {
     display: flex;
     align-items: end;
@@ -259,6 +263,17 @@
     font-size: 0.93rem;
     font-weight: 650;
     line-height: 1.4;
+}
+
+.recipe-card-percentage {
+    flex: 0 0 auto;
+    padding: 5px 8px;
+    border-radius: 999px;
+    background: #eff3e9;
+    color: var(--color-green);
+    font-size: 0.78rem;
+    font-weight: 700;
+    white-space: nowrap;
 }
 
 .recipe-card-arrow {
@@ -388,10 +403,75 @@
     line-height: 1.5;
 }
 
+.ingredient-main {
+    display: grid;
+    flex: 1;
+    gap: 5px;
+    min-width: 0;
+}
+
 .ingredient-quantity {
     color: var(--color-muted);
     font-size: 0.82rem;
-    text-align: right;
+}
+
+.ingredient-unit-short {
+    display: none;
+}
+
+@container recipe-details (max-width: 560px) {
+    .ingredient-unit-long {
+        display: none;
+    }
+
+    .ingredient-unit-short {
+        display: inline;
+    }
+}
+
+.ingredient-substitutions {
+    color: var(--color-muted);
+    font-size: 0.78rem;
+}
+
+.ingredient-substitutions summary {
+    width: fit-content;
+    color: var(--color-green);
+    cursor: pointer;
+    font-weight: 650;
+}
+
+.ingredient-substitutions-list {
+    display: grid;
+    gap: 5px;
+    margin: 7px 0 0;
+    padding: 0 0 0 12px;
+    list-style: none;
+}
+
+.ingredient-list .ingredient-substitutions-list li {
+    align-items: baseline;
+    gap: 10px;
+    padding: 0;
+    border: 0;
+    font-size: 0.82rem;
+}
+
+.ingredient-recipe-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-green);
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+}
+
+.ingredient-recipe-link:hover,
+.ingredient-recipe-link:focus-visible {
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
 }
 
 .steps-section {
@@ -649,6 +729,38 @@
 .pantry-item-name {
     min-width: 0;
     flex: 1;
+}
+
+.pantry-recipe-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-green);
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+}
+
+.pantry-recipe-link:hover,
+.pantry-recipe-link:focus-visible {
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.pantry-recipe-badge {
+    flex: 0 0 auto;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: #eff3e9;
+    color: var(--color-green);
+    font-size: 0.72rem;
+    font-weight: 750;
+    text-decoration: none;
 }
 
 .pantry-add-option {

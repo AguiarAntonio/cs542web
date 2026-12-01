@@ -10,15 +10,28 @@ import {fetchRecipeNutrition, type RecipeNutrition} from './utils/recipeNutritio
 type Recipe = {
     name: string
     recipe_id: number
-    steps: string | string[] | null
-    cover_image: string | null
+    steps?: string | string[] | null
+    cover_image?: string | null
     [field: string]: unknown
 }
 
 type RecipeComponent = {
     name: string
     unitname: string | null
+    display_format_short?: string | null
+    display_format_long?: string | null
     qnt: number | string | null
+    recipe_id?: number | null
+    substitutions?: RecipeSubstitution[]
+}
+
+type RecipeSubstitution = {
+    name: string
+    unitname: string | null
+    display_format_short?: string | null
+    display_format_long?: string | null
+    qnt: number | string | null
+    recipe_id?: number | null
 }
 
 type Ingredient = {
@@ -280,7 +293,7 @@ function Home() {
         setSearchText(value)
     }
 
-    const showRecipeDetails = useCallback(async (selected: Recipe) => {
+    const showRecipeDetails = useCallback(async (selected: Pick<Recipe, 'recipe_id' | 'name'>) => {
         detailRequest.current?.abort();
         const controller = new AbortController();
         detailRequest.current = controller;
@@ -293,7 +306,8 @@ function Home() {
         setDetailsError('');
         setNutritionError('');
 
-        const [componentsResult, nutritionResult] = await Promise.allSettled([
+        const [recipeResult, componentsResult, nutritionResult] = await Promise.allSettled([
+            fetchRecipeById(selected.recipe_id, controller.signal),
             (async () => {
                 const response = await fetch(`http://localhost:5000/api/recipeComponentsByID/${selected.recipe_id}`, {
                     signal: controller.signal
@@ -307,6 +321,13 @@ function Home() {
         ]);
 
         if (!controller.signal.aborted) {
+            if (recipeResult.status === 'fulfilled') {
+                setSelectedRecipe(recipeResult.value)
+            } else {
+                console.error('Error fetching selected recipe:', recipeResult.reason)
+                setDetailsError('Could not load this recipe. Please try again.')
+            }
+
             if (componentsResult.status === 'fulfilled') {
                 setRecipeComponents(componentsResult.value);
             } else {
@@ -326,7 +347,7 @@ function Home() {
         }
     }, [])
 
-    const handleRecipeClick = (selected: Recipe) => {
+    const handleRecipeClick = (selected: Pick<Recipe, 'recipe_id' | 'name'>) => {
         void showRecipeDetails(selected)
     }
 
@@ -459,15 +480,68 @@ function Home() {
                                 <p className="state-message error-message" role="alert">{detailsError}</p>
                             ) : recipeComponents.length > 0 ? (
                                 <ul className="ingredient-list">
-                                    {recipeComponents.map((component, index) => (
-                                        <li key={`${component.name}-${index}`}>
-                                            <span>{component.name}</span>
-                                            <span className="ingredient-quantity">
-                                                {component.qnt != null && `${formatQuantity(component.qnt)} `}
-                                                {component.unitname ?? ''}
-                                            </span>
-                                        </li>
-                                    ))}
+                                    {recipeComponents.map((component, index) => {
+                                        const recipeId = component.recipe_id
+                                        const substitutions = component.substitutions ?? []
+                                        return (
+                                            <li key={`${component.name}-${index}`}>
+                                                <div className="ingredient-main">
+                                                    {recipeId != null ? (
+                                                        <button
+                                                            type="button"
+                                                            className="ingredient-recipe-link"
+                                                            onClick={() => handleRecipeClick({recipe_id: recipeId, name: component.name})}
+                                                            aria-label={`View recipe for ${component.name}`}
+                                                        >
+                                                            {component.name}<span aria-hidden="true"> ↗</span>
+                                                        </button>
+                                                    ) : (
+                                                        <span>{component.name}</span>
+                                                    )}
+                                                    {substitutions.length > 0 && (
+                                                        <details className="ingredient-substitutions">
+                                                            <summary>Substitutions ({substitutions.length})</summary>
+                                                            <ul className="ingredient-substitutions-list">
+                                                                {substitutions.map((substitution, substitutionIndex) => (
+                                                                    <li key={`${substitution.name}-${substitutionIndex}`}>
+                                                                        {substitution.recipe_id != null ? (
+                                                                            <button
+                                                                                type="button"
+                                                                                className="ingredient-recipe-link"
+                                                                                onClick={() => handleRecipeClick({recipe_id: substitution.recipe_id!, name: substitution.name})}
+                                                                            >
+                                                                                {substitution.name}<span aria-hidden="true"> ↗</span>
+                                                                            </button>
+                                                                        ) : (
+                                                                            <span>{substitution.name}</span>
+                                                                        )}
+                                                                        <span className="ingredient-quantity">
+                                                                            {substitution.qnt != null && `${formatQuantity(substitution.qnt)} `}
+                                                                            {substitution.unitname && (
+                                                                                <>
+                                                                                    <span className="ingredient-unit-long">{substitution.display_format_long || substitution.unitname}</span>
+                                                                                    <span className="ingredient-unit-short">{substitution.display_format_short || substitution.unitname}</span>
+                                                                                </>
+                                                                            )}
+                                                                        </span>
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        </details>
+                                                    )}
+                                                </div>
+                                                <span className="ingredient-quantity">
+                                                    {component.qnt != null && `${formatQuantity(component.qnt)} `}
+                                                    {component.unitname && (
+                                                        <>
+                                                            <span className="ingredient-unit-long">{component.display_format_long || component.unitname}</span>
+                                                            <span className="ingredient-unit-short">{component.display_format_short || component.unitname}</span>
+                                                        </>
+                                                    )}
+                                                </span>
+                                            </li>
+                                        )
+                                    })}
                                 </ul>
                             ) : (
                                 <p className="state-message">No ingredients found.</p>
